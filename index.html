@@ -174,7 +174,7 @@ input[type=time]{font-size:17px;padding:7px 10px;border:1px solid var(--line);bo
 </div>
 
 <script>
-const APPVER='2026-11-29d';
+const APPVER='2026-11-29e';
 const KEY='timecard-v2', OLDKEY='timecard-v1';
 const WD=['日','月','火','水','木','金','土'];
 const DIRS={none:'そのまま',floor:'切り捨て',ceil:'切り上げ',round:'四捨五入'};
@@ -786,7 +786,7 @@ document.addEventListener('click',async e=>{
     case 'addStaff': return addStaff();
     case 'backupOut': return backupOut();
     case 'sySave':{
-      const url=$('syUrl').value.trim(), key=$('syKey').value.trim();
+      const url=$('syUrl').value.trim().replace(/[?#].*$/,''), key=$('syKey').value.trim().replace(/^.*key=/,'').split(/[&\s?#]/)[0];
       if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)){setMsg('URLは https://script.google.com/ で始まるものを入れてください。');return render();}
       if(!key){setMsg('キーを入れてください。');return render();}
       const changedTarget=url!==SY.url||key!==SY.key;
