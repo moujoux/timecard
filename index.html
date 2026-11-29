@@ -301,34 +301,59 @@ function syncDiff(){
 }
 async function syncNow(manual){
   if(!syOn()||syBusy) return; syBusy=true;
+  let step='送信';
   try{
-    // 1) 送る
+    // 1) 送る。通常の送信がSafariで止められたら、応答を待たない送信に切り替え、受信で届いたか確かめる
     const rows=syncDiff(); SY.pending=rows.length;
-    for(let i=0;i<rows.length;i+=200){
-      const part=rows.slice(i,i+200);
-      const res=await fetch(SY.url,{method:'POST',body:JSON.stringify({key:SY.key,device:SY.deviceId,deviceName:SY.device,rows:part.map(({k,...r})=>r)})});
-      const o=await res.json(); if(!o.ok) throw new Error(o.error||'送信できませんでした');
-      part.forEach(r=>{ if(r.deleted) delete SY.sent[r.k]; else SY.sent[r.k]=JSON.stringify(r.rec); });
-      SY.pending=Math.max(0,SY.pending-part.length); saveSync();
+    const verify={}; let blind=!!SY.blind;
+    for(let i=0;i<rows.length;i+=100){
+      const part=rows.slice(i,i+100);
+      const body=JSON.stringify({key:SY.key,device:SY.deviceId,deviceName:SY.device,rows:part.map(({k,...r})=>r)});
+      let done=false;
+      if(!blind){
+        try{
+          const res=await fetch(SY.url,{method:'POST',body});
+          const o=await res.json(); if(!o.ok) throw Object.assign(new Error(o.error||'送信できませんでした'),{fatal:true});
+          part.forEach(r=>{ if(r.deleted) delete SY.sent[r.k]; else SY.sent[r.k]=JSON.stringify(r.rec); });
+          done=true;
+        }catch(e){ if(e.fatal) throw e; blind=true; }
+      }
+      if(!done){
+        await fetch(SY.url,{method:'POST',mode:'no-cors',body});
+        part.forEach(r=>{ verify[r.k]=r.deleted?'(削除)':JSON.stringify(r.rec); });
+      }
+      saveSync();
     }
-    // 2) 受け取る（他の端末で変わった分だけ）
-    const res=await fetch(`${SY.url}?key=${encodeURIComponent(SY.key)}&since=${SY.since||0}&device=${encodeURIComponent(SY.deviceId)}`);
+    // 2) 受け取る（他の端末で変わった分。応答を待たずに送った分は、ここで届いたか確認）
+    step='受信';
+    const hasVerify=Object.keys(verify).length>0;
+    const q=`key=${encodeURIComponent(SY.key)}&since=${SY.since||0}`+(hasVerify?'':`&device=${encodeURIComponent(SY.deviceId)}`);
+    const res=await fetch(`${SY.url}?${q}`);
     const o=await res.json(); if(!o.ok) throw new Error(o.error||'受信できませんでした');
     let changed=0;
     for(const r of o.rows){
+      const k=nkey(r.name)+'|'+r.date, j=r.deleted?'(削除)':JSON.stringify(r.rec);
+      if(k in verify){ if(verify[k]===j){ if(r.deleted) delete SY.sent[k]; else SY.sent[k]=j; delete verify[k]; } continue; }
+      if(!r.deleted&&SY.sent[k]===j) continue;
       let st=data.staff.find(x=>nkey(x.name)===nkey(r.name));
-      if(r.deleted){ if(st&&data.records[st.id]&&data.records[st.id][r.date]){ delete data.records[st.id][r.date]; changed++; } delete SY.sent[nkey(r.name)+'|'+r.date]; continue; }
+      if(r.deleted){ if(st&&data.records[st.id]&&data.records[st.id][r.date]){ delete data.records[st.id][r.date]; changed++; } delete SY.sent[k]; continue; }
       if(!r.rec||!r.rec.in) continue;
       if(!st){ st={id:'s'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:r.name,pin:null}; data.staff.push(st); }
-      recs(st.id)[r.date]=r.rec; SY.sent[nkey(r.name)+'|'+r.date]=JSON.stringify(r.rec); changed++;
+      recs(st.id)[r.date]=r.rec; SY.sent[k]=j; changed++;
     }
+    const missing=Object.keys(verify).length;
+    SY.blind=blind;
+    if(missing){ SY.lastErr=`${missing}件がスプレッドシートに届いていません`; saveSync();
+      if(manual){ setMsg(`共有できませんでした：送信した記録がスプレッドシートに届いていません。Apps Scriptのデプロイ（新バージョン）とキーを確認してください。`); safeRender(); }
+      return; }
     SY.since=o.now; SY.lastOk=Date.now(); SY.lastErr=''; saveSync();
     if(changed){ try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){} }
     if(manual) setMsg(`記録を共有しました（送信${rows.length}件・受信${changed}件）。`,true);
     if(changed||manual) safeRender();
   }catch(e){
-    SY.lastErr=(e&&e.message)||'接続できませんでした'; saveSync();
-    if(manual){ setMsg(`共有できませんでした：${SY.lastErr}。URLとキー、通信状況を確認してください。`); safeRender(); }
+    const m=(e&&e.message)||'接続できませんでした';
+    SY.lastErr=`${step}：${/load failed|failed to fetch|networkerror/i.test(m)?'つながりませんでした':m}`; saveSync();
+    if(manual){ setMsg(`共有できませんでした（${SY.lastErr}）。URLとキー、通信状況を確認してください。`); safeRender(); }
   }finally{ syBusy=false; }
 }
 function safeRender(){ if(edit) return; const a=document.activeElement; if(a&&/INPUT|SELECT/.test(a.tagName)&&screen!=='staff') return; render(); }
