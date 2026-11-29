@@ -174,7 +174,7 @@ input[type=time]{font-size:17px;padding:7px 10px;border:1px solid var(--line);bo
 </div>
 
 <script>
-const APPVER='2026-11-29e';
+const APPVER='2026-11-29f';
 const KEY='timecard-v2', OLDKEY='timecard-v1';
 const WD=['日','月','火','水','木','金','土'];
 const DIRS={none:'そのまま',floor:'切り捨て',ceil:'切り上げ',round:'四捨五入'};
@@ -676,55 +676,55 @@ async function saveEdit(){
 async function delEdit(){delete recs(edit.sid)[edit.k]; if(await save()) setMsg('この日の記録を削除しました。',true); closeEdit(); render();}
 
 /* ---------- export ---------- */
-/* Excel: 計算式入り。各シートの出勤・退勤・休憩(分)を書き換えると再計算される */
-const XS="'集計'";
-const XU=`${XS}!$B$2`, XIN=`${XS}!$B$3`, XOUT=`${XS}!$B$4`;
-const xr=(x,d)=>`IF(OR(${XU}=0,${d}="そのまま"),${x},IF(${d}="切り上げ",CEILING(${x},${XU}),IF(${d}="切り捨て",FLOOR(${x},${XU}),ROUND(${x}/${XU},0)*${XU})))`;
-function xset(ws,r,c,v,z,f,font){
-  const cell = v==null&&!f ? null : {t:typeof v==='number'?'n':'s', v:v==null?'':v};
-  if(!cell) return; if(z) cell.z=z; if(f){cell.f=f; if(v==null||v===''){cell.t='s';cell.v='';}}
+/* Excel：試験運用時と同じ並び。出勤・退勤（打刻）と休憩時間を書き換えると、計算列と合計が再計算される */
+function xset(ws,r,c,v,z,f){
+  if(v==null&&!f) return;
+  const cell={t:typeof v==='number'?'n':'s', v:v==null?'':v};
+  if(z) cell.z=z; if(f){cell.f=f; if(v==null){cell.t='s';cell.v='';}}
   ws[XLSX.utils.encode_cell({r,c})]=cell;
+}
+function xround(x,kind){
+  const u=+data.rules.unit||0, d=data.rules[kind];
+  if(!u||d==='none') return x;
+  return d==='ceil'?`CEILING(${x},${u})`:d==='floor'?`FLOOR(${x},${u})`:`ROUND(${x}/${u},0)*${u}`;
 }
 function buildSheet(sid){
   const y=view.getFullYear(), m=view.getMonth(), D=86400000, now=Date.now();
-  const ws={}, head=['日付','曜日','出勤(打刻)','退勤(打刻)','休憩(分)','出勤(計算)','退勤(計算)','休憩時間','勤務時間','勤務時間(時間)','休憩内訳(打刻)'];
+  const ws={}, head=['日付','曜日','出勤(打刻)','出勤(計算)','退勤(打刻)','退勤(計算)','休憩内訳(打刻)','休憩時間','勤務時間','勤務時間(時間)'];
   xset(ws,0,0,`${staffName(sid)}　${y}年${m+1}月 勤務表`);
-  xset(ws,1,0,'出勤・退勤・休憩(分)を書き換えると、勤務時間と合計が自動で計算し直されます。丸めの設定は「集計」シートにあります。');
+  xset(ws,1,0,ruleText());
   head.forEach((h,c)=>xset(ws,2,c,h));
   const rows=monthRows(sid), r0=3; let tw=0,tb=0,days=0;
   rows.forEach(({dt,r},k)=>{
     const R_=r0+k, n=R_+1, mid=new Date(dt).setHours(0,0,0,0);
     xset(ws,R_,0,`${y}/${pad(m+1)}/${pad(dt.getDate())}`); xset(ws,R_,1,WD[dt.getDay()]);
     const c=calc(r,now);
-    let cin=null,cout=null,bm=null,fin=null,fout=null,brv=null,wv=null,note='';
-    if(c){
-      cin=(r.in-mid)/D;
-      if(c.open) note='未退勤';
-      else{
-        cout=((r.out-mid)/D)%1;
-        bm=Math.round(c.br/60000);
-        fin=(c.a-mid)/D; fout=(c.z-mid)/D; brv=bm/1440; wv=Math.max(0,fout-fin-brv);
-        tw+=wv; tb+=brv; if(wv>0) days++;
-      }
-      note=[(r.breaks||[]).map(b=>`${hm(b.s)}-${b.e?hm(b.e):''}`).join(' / '),note].filter(Boolean).join('　');
-    }
-    const X=`ROUND(C${n}*1440,0)`, Y=`(ROUND(D${n}*1440,0)+IF(D${n}<C${n},1440,0))`;
-    xset(ws,R_,2,cin,'h:mm'); xset(ws,R_,3,cout,'h:mm'); xset(ws,R_,4,bm,'0');
-    xset(ws,R_,5,fin,'h:mm',`IF(C${n}="","",${xr(X,XIN)}/1440)`);
-    xset(ws,R_,6,fout,'[h]:mm',`IF(OR(C${n}="",D${n}=""),"",${xr(Y,XOUT)}/1440)`);
-    xset(ws,R_,7,brv,'[h]:mm',`IF(OR(C${n}="",D${n}=""),"",N(E${n})/1440)`);
-    xset(ws,R_,8,wv,'[h]:mm',`IF(OR(C${n}="",D${n}=""),"",MAX(0,G${n}-F${n}-H${n}))`);
-    xset(ws,R_,9,wv==null?null:Math.round(wv*2400)/100,'0.00',`IF(I${n}="","",ROUND(I${n}*24,2))`);
-    xset(ws,R_,10,note||null);
+    const fD=`IF(ISNUMBER(C${n}),${xround(`ROUND(C${n}*1440,0)`,'in')}/1440,"")`;
+    const fF=`IF(AND(ISNUMBER(C${n}),ISNUMBER(E${n})),${xround(`(ROUND(E${n}*1440,0)+IF(E${n}<C${n},1440,0))`,'out')}/1440,"")`;
+    const fI=`IF(AND(ISNUMBER(C${n}),ISNUMBER(E${n})),MAX(0,F${n}-D${n}-N(H${n})),"")`;
+    const fJ=`IF(I${n}="","",ROUND(I${n}*24,2))`;
+    if(!c){ xset(ws,R_,3,null,'h:mm',fD); xset(ws,R_,5,null,'h:mm',fF); xset(ws,R_,8,null,'[h]:mm',fI); xset(ws,R_,9,null,'0.00',fJ); return; }
+    const detail=(r.breaks||[]).map(b=>`${hm(b.s)}-${b.e?hm(b.e):''}`).join(' / ');
+    xset(ws,R_,2,(r.in-mid)/D,'h:mm');
+    xset(ws,R_,3,(c.a-mid)/D,'h:mm',fD);
+    if(c.open){ xset(ws,R_,4,'未退勤'); xset(ws,R_,5,null,'h:mm',fF); xset(ws,R_,6,detail||null); xset(ws,R_,8,null,'[h]:mm',fI); xset(ws,R_,9,null,'0.00',fJ); return; }
+    xset(ws,R_,4,((r.out-mid)/D)%1,'h:mm');
+    xset(ws,R_,5,(c.z-mid)/D,'[h]:mm',fF);
+    xset(ws,R_,6,detail||null);
+    xset(ws,R_,7,c.br/D,'[h]:mm');
+    xset(ws,R_,8,c.work/D,'[h]:mm',fI);
+    xset(ws,R_,9,Math.round(c.work/36000)/100,'0.00',fJ);
+    tw+=c.work/D; tb+=c.br/D; days++;
   });
   const last=r0+rows.length, t=last+1, tn=t+1;
   xset(ws,t,0,'合計');
-  xset(ws,t,1,`${days}日`,null,`COUNTIF(I${r0+1}:I${last},">0")&"日"`);
+  xset(ws,t,1,`${days}日`,null,`COUNT(I${r0+1}:I${last})&"日"`);
   xset(ws,t,7,tb,'[h]:mm',`SUM(H${r0+1}:H${last})`);
   xset(ws,t,8,tw,'[h]:mm',`SUM(I${r0+1}:I${last})`);
   xset(ws,t,9,Math.round(tw*2400)/100,'0.00',`ROUND(I${tn}*24,2)`);
-  ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:t,c:10}});
-  ws['!cols']=[{wch:11},{wch:5},{wch:10},{wch:10},{wch:8},{wch:10},{wch:10},{wch:9},{wch:9},{wch:13},{wch:28}];
+  ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:t,c:9}});
+  ws['!cols']=[{wch:12},{wch:5},{wch:10},{wch:10},{wch:10},{wch:10},{wch:26},{wch:9},{wch:9},{wch:13}];
+  ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:9}},{s:{r:1,c:0},e:{r:1,c:9}}];
   return {ws,days,tw,tb,r0,last,tn};
 }
 function sheetName(n,used){let s=n.replace(/[\[\]:*?\/\\']/g,'').slice(0,28)||'スタッフ',t=s,i=2;while(used.has(t))t=`${s}(${i++})`;used.add(t);return t;}
@@ -732,24 +732,22 @@ function doExport(ids){
   if(typeof XLSX==='undefined'){setMsg('Excel出力の読み込みに失敗しました。通信状況を確認して再度お試しください。');return render();}
   const y=view.getFullYear(), m=view.getMonth(), wb=XLSX.utils.book_new(), used=new Set(['集計']);
   const built=ids.map(id=>({id,name:sheetName(staffName(id),used),...buildSheet(id)}));
-  const ws={}, u=+data.rules.unit||0;
-  xset(ws,0,0,`${y}年${m+1}月 勤務集計`);
-  xset(ws,1,0,'丸めの単位（分）'); xset(ws,1,1,u,'0'); xset(ws,1,2,'0にすると丸めません');
-  xset(ws,2,0,'出勤の丸め'); xset(ws,2,1,DIRS[data.rules.in]); xset(ws,2,2,'切り上げ／切り捨て／四捨五入／そのまま');
-  xset(ws,3,0,'退勤の丸め'); xset(ws,3,1,DIRS[data.rules.out]); xset(ws,3,2,'切り上げ／切り捨て／四捨五入／そのまま');
-  xset(ws,4,0,'休憩は、アプリで計算した分数（休憩開始・終了の丸め適用後）を各シートに入れています。');
-  ['名前','勤務日数','勤務時間','休憩時間','勤務時間(時間)'].forEach((h,c)=>xset(ws,6,c,h));
-  built.forEach((b,i)=>{
-    const r=7+i, q=`'${b.name}'`;
-    xset(ws,r,0,staffName(b.id));
-    xset(ws,r,1,b.days,'0',`COUNTIF(${q}!I${b.r0+1}:I${b.last},">0")`);
-    xset(ws,r,2,b.tw,'[h]:mm',`${q}!I${b.tn}`);
-    xset(ws,r,3,b.tb,'[h]:mm',`${q}!H${b.tn}`);
-    xset(ws,r,4,Math.round(b.tw*2400)/100,'0.00',`${q}!J${b.tn}`);
-  });
-  ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:6+built.length,c:4}});
-  ws['!cols']=[{wch:16},{wch:10},{wch:11},{wch:11},{wch:15}];
-  XLSX.utils.book_append_sheet(wb,ws,'集計');
+  if(ids.length>1){
+    const ws={};
+    xset(ws,0,0,`${y}年${m+1}月 勤務集計`); xset(ws,1,0,ruleText());
+    ['名前','勤務日数','勤務時間','休憩時間','勤務時間(時間)'].forEach((h,c)=>xset(ws,2,c,h));
+    built.forEach((b,i)=>{
+      const r=3+i, q=`'${b.name}'`;
+      xset(ws,r,0,staffName(b.id));
+      xset(ws,r,1,b.days,'0',`COUNT(${q}!I${b.r0+1}:I${b.last})`);
+      xset(ws,r,2,b.tw,'[h]:mm',`${q}!I${b.tn}`);
+      xset(ws,r,3,b.tb,'[h]:mm',`${q}!H${b.tn}`);
+      xset(ws,r,4,Math.round(b.tw*2400)/100,'0.00',`${q}!J${b.tn}`);
+    });
+    ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:2+built.length,c:4}});
+    ws['!cols']=[{wch:14},{wch:9},{wch:10},{wch:10},{wch:13}];
+    XLSX.utils.book_append_sheet(wb,ws,'集計');
+  }
   built.forEach(b=>XLSX.utils.book_append_sheet(wb,b.ws,b.name));
   const fname=ids.length>1?`勤務表_全員_${y}-${pad(m+1)}.xlsx`:`勤務表_${staffName(ids[0])}_${y}-${pad(m+1)}.xlsx`;
   XLSX.writeFile(wb,fname);
