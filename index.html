@@ -205,10 +205,10 @@ async function hash(s){
 async function load(){
   try{const v=localStorage.getItem(KEY); if(v) data=Object.assign(data,JSON.parse(v));}catch(e){}
   try{if(navigator.storage&&navigator.storage.persist) navigator.storage.persist();}catch(e){}
-  render();
+  loadSync(); render(); syncNow();
 }
 async function save(){
-  try{localStorage.setItem(KEY,JSON.stringify(data)); return true;}
+  try{localStorage.setItem(KEY,JSON.stringify(data)); scheduleSync(); return true;}
   catch(e){setMsg('保存に失敗しました。Safariのプライベートブラウズでは保存できません。通常のタブかホーム画面のアイコンから開いてください。');return false;}
 }
 function backupOut(){
@@ -272,6 +272,76 @@ async function importGo(){
 }
 function setMsg(t,ok=false){msg=t;msgOk=ok;}
 
+/* ---------- 記録の共有（Googleスプレッドシート経由） ----------
+   この端末の打刻を送り、他の端末の打刻を受け取る。名前＋日付で1件。 */
+const SKEY='timecard-sync';
+let SY={url:'',key:'',device:'',deviceId:'',sent:{},since:0,lastOk:0,lastErr:'',pending:0};
+let syT=null, syBusy=false;
+function loadSync(){ try{const v=localStorage.getItem(SKEY); if(v) SY=Object.assign(SY,JSON.parse(v));}catch(e){}
+  if(!SY.deviceId){SY.deviceId='d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); saveSync();} }
+function saveSync(){ try{localStorage.setItem(SKEY,JSON.stringify(SY));}catch(e){} }
+const syOn=()=>!!(SY.url&&SY.key);
+const nkey=n=>String(n).replace(/\s/g,'');
+function scheduleSync(){ if(!syOn()) return; clearTimeout(syT); syT=setTimeout(syncNow,2500); }
+function fmtRec(r,date){
+  const base=keyDate(date).getTime(), t=ts=>{const h=hm(ts); return ts-base>=86400000?'翌'+h:h;};
+  return {in:r.in?t(r.in):'', out:r.out?t(r.out):'', breaks:(r.breaks||[]).map(b=>`${t(b.s)}-${b.e?t(b.e):''}`).join(' / ')};
+}
+function syncDiff(){
+  const rows=[], seen={};
+  for(const st of data.staff){
+    for(const [date,r] of Object.entries(data.records[st.id]||{})){
+      if(!r||!r.in) continue;
+      const k=nkey(st.name)+'|'+date, j=JSON.stringify(r); seen[k]=1;
+      if(SY.sent[k]!==j) rows.push({k,name:st.name,date,rec:r,...fmtRec(r,date)});
+    }
+  }
+  for(const k of Object.keys(SY.sent)) if(!seen[k]){ const [n,date]=k.split('|'); rows.push({k,name:n,date,deleted:true}); }
+  return rows;
+}
+async function syncNow(manual){
+  if(!syOn()||syBusy) return; syBusy=true;
+  try{
+    // 1) 送る
+    const rows=syncDiff(); SY.pending=rows.length;
+    for(let i=0;i<rows.length;i+=200){
+      const part=rows.slice(i,i+200);
+      const res=await fetch(SY.url,{method:'POST',body:JSON.stringify({key:SY.key,device:SY.deviceId,deviceName:SY.device,rows:part.map(({k,...r})=>r)})});
+      const o=await res.json(); if(!o.ok) throw new Error(o.error||'送信できませんでした');
+      part.forEach(r=>{ if(r.deleted) delete SY.sent[r.k]; else SY.sent[r.k]=JSON.stringify(r.rec); });
+      SY.pending=Math.max(0,SY.pending-part.length); saveSync();
+    }
+    // 2) 受け取る（他の端末で変わった分だけ）
+    const res=await fetch(`${SY.url}?key=${encodeURIComponent(SY.key)}&since=${SY.since||0}&device=${encodeURIComponent(SY.deviceId)}`);
+    const o=await res.json(); if(!o.ok) throw new Error(o.error||'受信できませんでした');
+    let changed=0;
+    for(const r of o.rows){
+      let st=data.staff.find(x=>nkey(x.name)===nkey(r.name));
+      if(r.deleted){ if(st&&data.records[st.id]&&data.records[st.id][r.date]){ delete data.records[st.id][r.date]; changed++; } delete SY.sent[nkey(r.name)+'|'+r.date]; continue; }
+      if(!r.rec||!r.rec.in) continue;
+      if(!st){ st={id:'s'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:r.name,pin:null}; data.staff.push(st); }
+      recs(st.id)[r.date]=r.rec; SY.sent[nkey(r.name)+'|'+r.date]=JSON.stringify(r.rec); changed++;
+    }
+    SY.since=o.now; SY.lastOk=Date.now(); SY.lastErr=''; saveSync();
+    if(changed){ try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){} }
+    if(manual) setMsg(`記録を共有しました（送信${rows.length}件・受信${changed}件）。`,true);
+    if(changed||manual) safeRender();
+  }catch(e){
+    SY.lastErr=(e&&e.message)||'接続できませんでした'; saveSync();
+    if(manual){ setMsg(`共有できませんでした：${SY.lastErr}。URLとキー、通信状況を確認してください。`); safeRender(); }
+  }finally{ syBusy=false; }
+}
+function safeRender(){ if(edit) return; const a=document.activeElement; if(a&&/INPUT|SELECT/.test(a.tagName)&&screen!=='staff') return; render(); }
+function syncStatus(){
+  if(!syOn()) return '共有していません。';
+  const t=SY.lastOk?new Date(SY.lastOk).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'まだありません';
+  const pend=syncDiff().length;
+  return `最後に共有：${t}`+(pend?`　未送信：${pend}件`:'')+(SY.lastErr?`　（前回の共有に失敗：${esc(SY.lastErr)}）`:'');
+}
+setInterval(()=>syncNow(),5*60*1000);
+window.addEventListener('online',()=>syncNow());
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) syncNow(); });
+
 /* ---------- rounding & calc ---------- */
 function R(ts,kind){
   const u=+data.rules.unit, dir=data.rules[kind];
@@ -322,8 +392,9 @@ function renderSetup(){
 }
 
 function renderHome(){
-  const names=data.staff.length
-    ? `<div class="names">${data.staff.map(s=>`<button class="name" data-act="pick" data-id="${s.id}">${esc(s.name)}</button>`).join('')}</div>`
+  const here=data.staff.filter(s=>s.pin);
+  const names=here.length
+    ? `<div class="names">${here.map(s=>`<button class="name" data-act="pick" data-id="${s.id}">${esc(s.name)}</button>`).join('')}</div>`
     : `<p class="empty">スタッフが登録されていません。下の「管理者メニュー」から登録してください。</p>`;
   app().innerHTML=`<p class="lead">名前を選んでください</p>${names}
   <p class="msg ${msgOk?'ok':''}" role="status">${esc(msg)}</p>
@@ -414,7 +485,7 @@ function renderAdmin(){
   }else if(adminTab==='staff'){
     body=`<ul class="slist">${data.staff.map(s=>`<li><span class="nm">${esc(s.name)}</span>
       ${pinEditId===s.id?`<input type="password" inputmode="numeric" maxlength="4" class="pinin" id="np" aria-label="新しいPIN" placeholder="4桁"><button class="sm" data-act="pinSave" data-id="${s.id}">保存</button><button class="sm" data-act="pinCancel">やめる</button>`
-      :`<button class="sm" data-act="pinEdit" data-id="${s.id}">PINを変更</button><button class="sm danger ${armed==='del'+s.id?'armed':''}" data-act="delStaff" data-id="${s.id}">${armed==='del'+s.id?'記録ごと削除する':'削除'}</button>`}</li>`).join('')||'<li class="empty">まだ登録がありません。</li>'}</ul>
+      :`${s.pin?'':'<span class="hint" style="margin:0">ほかの端末から共有（この端末では打刻しない）</span>'}<button class="sm" data-act="pinEdit" data-id="${s.id}">${s.pin?'PINを変更':'PINを設定'}</button><button class="sm danger ${armed==='del'+s.id?'armed':''}" data-act="delStaff" data-id="${s.id}">${armed==='del'+s.id?'記録ごと削除する':'削除'}</button>`}</li>`).join('')||'<li class="empty">まだ登録がありません。</li>'}</ul>
       <div class="form"><label>名前<input type="text" id="nName" maxlength="20"></label>
         <label>PIN（数字4桁）<input type="password" inputmode="numeric" maxlength="4" class="pinin" id="nPin"></label>
         <button class="pri" data-act="addStaff">スタッフを追加</button></div>
@@ -449,12 +520,22 @@ function renderAdmin(){
       <label>新しいPIN<input type="password" inputmode="numeric" maxlength="4" class="pinin" id="ap1"></label>
       <label>もう一度<input type="password" inputmode="numeric" maxlength="4" class="pinin" id="ap2"></label>
       <button class="btn2" data-act="adminPin">変更する</button></div></div>
+    <div class="sec"><h2>記録の共有（Googleスプレッドシート）</h2>
+      <p class="hint" style="margin:0 0 10px">設定すると、この端末の打刻が自動でスプレッドシートに送られ、他の端末の打刻や修正もこの端末に届きます。すべての端末に同じURLとキーを入れてください。</p>
+      <div class="form" style="flex-direction:column;align-items:stretch">
+        <label>ウェブアプリのURL<input type="text" id="syUrl" value="${esc(SY.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label>キー<input type="text" id="syKey" value="${esc(SY.key)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label>この端末の名前（例：受付のiPad）<input type="text" id="syDev" value="${esc(SY.device)}" maxlength="20"></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="pri" data-act="sySave">保存して共有する</button>${syOn()?'<button class="btn2" data-act="syNow">今すぐ共有</button><button class="btn2" data-act="syOff">共有をやめる</button>':''}</div>
+      </div>
+      <p class="hint">${syncStatus()}</p></div>
     <div class="sec"><h2>バックアップ</h2>
       <p class="hint" style="margin:0 0 10px">記録はこのiPadの中にだけ保存されています。iPadの故障や、Safariのデータ消去に備えて、月に一度はバックアップを保存してください。${data.lastBackup?`前回の保存：${new Date(data.lastBackup).toLocaleDateString('ja-JP')}`:'まだ保存していません。'}</p>
       <div class="form"><button class="pri" data-act="backupOut">バックアップを保存</button>
         ${pendingRestore?`<button class="btn2 ${armed==='restore'?'':''}" data-act="restoreGo" style="color:var(--sun);border-color:var(--sun)">バックアップから戻す</button>`
         :`<label class="btn2" style="flex-direction:row;color:var(--ink);font-size:14px;cursor:pointer">バックアップから戻す<input type="file" accept=".json,application/json" data-act="backupIn" hidden></label>`}</div></div>`;
   }
+  if(syOn()&&adminTab==='sheet') body=`<p class="hint" style="margin:0 0 10px">${syncStatus()}<button class="link" data-act="syNow" style="margin-left:8px">今すぐ共有</button></p>`+body;
   if(stale&&adminTab!=='rules') body=`<p class="warn" style="margin:0 0 14px">しばらくバックアップを保存していません。「ルール」タブの下から保存できます。</p>`+body;
   app().innerHTML=tabs+body+`<p class="msg ${msgOk?'ok':''}" role="status">${esc(msg)}</p>`;
 }
@@ -488,7 +569,7 @@ async function pinKey(v){
   pinBuf='';
   if(got===want){
     fails=0; setMsg('');
-    if(pinFor.type==='admin'){screen='admin';adminTab=data.staff.length?'sheet':'staff';}
+    if(pinFor.type==='admin'){screen='admin';adminTab=data.staff.length?'sheet':'staff';syncNow();}
     else{screen='staff';me=pinFor.id;view=new Date();view.setDate(1);}
   }else{
     fails++; pinErr='PINが違います。';
@@ -660,6 +741,15 @@ document.addEventListener('click',async e=>{
     case 'exportAll': return doExport(data.staff.map(s=>s.id));
     case 'addStaff': return addStaff();
     case 'backupOut': return backupOut();
+    case 'sySave':{
+      const url=$('syUrl').value.trim(), key=$('syKey').value.trim();
+      if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)){setMsg('URLは https://script.google.com/ で始まるものを入れてください。');return render();}
+      if(!key){setMsg('キーを入れてください。');return render();}
+      const changedTarget=url!==SY.url||key!==SY.key;
+      Object.assign(SY,{url,key,device:$('syDev').value.trim()}); if(changedTarget){SY.sent={};SY.since=0;} saveSync();
+      setMsg('接続しています…'); render(); return syncNow(true);}
+    case 'syNow': setMsg('共有しています…'); render(); return syncNow(true);
+    case 'syOff': Object.assign(SY,{url:'',key:'',sent:{},since:0,lastOk:0,lastErr:''}); saveSync(); setMsg('共有をやめました。記録はこの端末に残っています。',true); return render();
     case 'importGo': return importGo();
     case 'importCancel': pendingImport=null; setMsg(''); return render();
     case 'restoreGo':{ if(!pendingRestore) return; data=pendingRestore; pendingRestore=null; armed=null;
