@@ -174,7 +174,7 @@ input[type=time]{font-size:17px;padding:7px 10px;border:1px solid var(--line);bo
 </div>
 
 <script>
-const APPVER='2026-11-29c';
+const APPVER='2026-11-29d';
 const KEY='timecard-v2', OLDKEY='timecard-v1';
 const WD=['日','月','火','水','木','金','土'];
 const DIRS={none:'そのまま',floor:'切り捨て',ceil:'切り上げ',round:'四捨五入'};
@@ -329,8 +329,7 @@ async function syncNow(manual){
     step='受信';
     const hasVerify=Object.keys(verify).length>0;
     const q=`key=${encodeURIComponent(SY.key)}&since=${SY.since||0}`+(hasVerify?'':`&device=${encodeURIComponent(SY.deviceId)}`);
-    const res=await fetch(`${SY.url}?${q}`);
-    const o=await res.json(); if(!o.ok) throw new Error(o.error||'受信できませんでした');
+    const o=await getJSON(`${SY.url}?${q}`); if(!o.ok) throw new Error(o.error||'受信できませんでした');
     let changed=0;
     for(const r of o.rows){
       const k=nkey(r.name)+'|'+r.date, j=r.deleted?'(削除)':JSON.stringify(r.rec);
@@ -356,6 +355,25 @@ async function syncNow(manual){
     SY.lastErr=`${step}：${/load failed|failed to fetch|networkerror/i.test(m)?'つながりませんでした':m}`; saveSync();
     if(manual){ setMsg(`共有できませんでした（${SY.lastErr}）。URLとキー、通信状況を確認してください。`); safeRender(); }
   }finally{ syBusy=false; }
+}
+/* 受信：通常の読み込みがSafariに止められたら、scriptタグでの読み込み（JSONP）に切り替える */
+function jsonp(url){
+  return new Promise((res,rej)=>{
+    const cb='tcjp'+Date.now().toString(36)+Math.floor(Math.random()*1e6), el=document.createElement('script');
+    const done=()=>{ clearTimeout(t); try{delete window[cb];}catch(e){window[cb]=undefined;} el.remove(); };
+    const t=setTimeout(()=>{done();rej(new Error('応答がありません（スクリプトが古い版の可能性）'));},25000);
+    window[cb]=o=>{done();res(o);};
+    el.onerror=()=>{done();rej(new Error('つながりませんでした'));};
+    el.src=url+(url.includes('?')?'&':'?')+'callback='+cb;
+    document.head.appendChild(el);
+  });
+}
+async function getJSON(url){
+  if(!SY.jsonp){
+    try{ const r=await fetch(url); return await r.json(); }
+    catch(e){ SY.jsonp=true; saveSync(); }
+  }
+  return jsonp(url);
 }
 function safeRender(){ if(edit) return; const a=document.activeElement; if(a&&/INPUT|SELECT/.test(a.tagName)&&screen!=='staff') return; render(); }
 function syncStatus(){
@@ -772,7 +790,7 @@ document.addEventListener('click',async e=>{
       if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)){setMsg('URLは https://script.google.com/ で始まるものを入れてください。');return render();}
       if(!key){setMsg('キーを入れてください。');return render();}
       const changedTarget=url!==SY.url||key!==SY.key;
-      Object.assign(SY,{url,key,device:$('syDev').value.trim()}); if(changedTarget){SY.sent={};SY.since=0;} saveSync();
+      Object.assign(SY,{url,key,device:$('syDev').value.trim()}); if(changedTarget){SY.sent={};SY.since=0;} SY.jsonp=false; SY.blind=false; saveSync();
       setMsg('接続しています…'); render(); return syncNow(true);}
     case 'syNow': setMsg('共有しています…'); render(); return syncNow(true);
     case 'syOff': Object.assign(SY,{url:'',key:'',sent:{},since:0,lastOk:0,lastErr:''}); saveSync(); setMsg('共有をやめました。記録はこの端末に残っています。',true); return render();
