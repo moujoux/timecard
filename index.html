@@ -240,13 +240,20 @@ function importIn(file){
         const same=data.staff.find(x=>x.id===s.id)||data.staff.find(x=>x.name.replace(/\s/g,'')===s.name.replace(/\s/g,''));
         map[s.id]=same?same.id:'new';
       });
-      pendingImport={file:file.name,data:o.data,map}; setMsg('');
+      const months=[...new Set(Object.values(o.data.records||{}).flatMap(R_=>Object.keys(R_||{}).map(k=>k.slice(0,7))))].sort();
+      if(!months.length) throw 0;
+      const prev=new Date(); prev.setDate(1); prev.setMonth(prev.getMonth()-1);
+      const pk=`${prev.getFullYear()}-${pad(prev.getMonth()+1)}`, ck=dk(new Date()).slice(0,7);
+      const month=months.includes(ck)&&new Date().getDate()>=20?ck:months.includes(pk)?pk:months[months.length-1];
+      pendingImport={file:file.name,data:o.data,map,months,month}; setMsg('');
     }catch(e){pendingImport=null;setMsg('このファイルはタイムカードの記録ファイルではありません。');}
     render();
   };
   fr.readAsText(file);
 }
-function importCount(sid){return Object.values(pendingImport.data.records?.[sid]||{}).filter(r=>r&&r.in).length;}
+const inMonth=k=>pendingImport.month==='all'||k.startsWith(pendingImport.month);
+const ymLabel=k=>k==='all'?'すべての月':`${+k.slice(0,4)}年${+k.slice(5,7)}月`;
+function importCount(sid){return Object.entries(pendingImport.data.records?.[sid]||{}).filter(([k,r])=>r&&r.in&&inMonth(k)).length;}
 async function importGo(){
   const src=pendingImport.data; let days=0, added=[], merged=[];
   for(const s of src.staff){
@@ -257,10 +264,10 @@ async function importGo(){
       data.staff.push({id:tid,name:s.name,pin:tid===s.id?s.pin:null}); added.push(s.name+(tid===s.id?'':'（PINの再設定が必要）'));
     }else merged.push(staffName(tid));
     const R_=recs(tid);
-    for(const [k,r] of Object.entries(src.records?.[s.id]||{})){ if(r&&r.in){R_[k]=r;days++;} }
+    for(const [k,r] of Object.entries(src.records?.[s.id]||{})){ if(r&&r.in&&inMonth(k)){R_[k]=r;days++;} }
   }
-  pendingImport=null;
-  if(await save()) setMsg(`${days}日分の記録を取り込みました。`+(merged.length?`取り込み先：${merged.join('、')}。`:'')+(added.length?`新しく追加：${added.join('、')}。`:''),true);
+  const ml=ymLabel(pendingImport.month); pendingImport=null;
+  if(await save()) setMsg(`${ml}の${days}日分の記録を取り込みました。`+(merged.length?`取り込み先：${merged.join('、')}。`:'')+(added.length?`新しく追加：${added.join('、')}。`:''),true);
   render();
 }
 function setMsg(t,ok=false){msg=t;msgOk=ok;}
@@ -413,9 +420,12 @@ function renderAdmin(){
         <button class="pri" data-act="addStaff">スタッフを追加</button></div>
       ${data.legacy?'<p class="hint">以前のアプリの打刻記録があります。最初に追加したスタッフの記録として引き継ぎます。</p>':''}
       <div class="sec"><h2>他の端末との記録のやりとり</h2>
-        <p class="hint" style="margin:0 0 10px">在宅勤務など、別の端末で打刻している人の記録をまとめるときに使います。打刻した端末で「記録を書き出す」を押し、できたファイルをメールなどでこの端末に送って「記録を取り込む」から選んでください。同じ日の記録は、取り込んだほうで上書きされます。</p>
+        <p class="hint" style="margin:0 0 10px">在宅勤務など、別の端末で打刻している人の記録をまとめるときに使います。打刻した端末で「記録を書き出す」を押し、できたファイルをメールなどでこの端末に送って「記録を取り込む」から選んでください。選んだ月の記録だけを取り込み、同じ日の記録は取り込んだほうで上書きされます。ほかの月の記録はそのまま残ります。</p>
         ${pendingImport?`<div class="rules" style="margin-bottom:10px">
           <div class="r"><strong>${esc(pendingImport.file)}</strong><span></span></div>
+          <div class="r"><span>取り込む月</span><select data-act="imonth" aria-label="取り込む月">
+            ${[...pendingImport.months].reverse().map(k=>`<option value="${k}" ${pendingImport.month===k?'selected':''}>${ymLabel(k)}</option>`).join('')}
+            <option value="all" ${pendingImport.month==='all'?'selected':''}>すべての月</option></select></div>
           ${pendingImport.data.staff.map(s=>`<div class="r"><span>${esc(s.name)}（${importCount(s.id)}日分）</span>
             <select data-act="imap" data-id="${esc(s.id)}" aria-label="${esc(s.name)}の取り込み先">
               <option value="skip" ${pendingImport.map[s.id]==='skip'?'selected':''}>取り込まない</option>
@@ -676,6 +686,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.act==='asel'){adminSid=el.value;return render();}
   if(el.dataset.act==='importIn'){ if(el.files&&el.files[0]) importIn(el.files[0]); return; }
   if(el.dataset.act==='imap'){ pendingImport.map[el.dataset.id]=el.value; return; }
+  if(el.dataset.act==='imonth'){ pendingImport.month=el.value; return render(); }
   if(el.dataset.act==='backupIn'){ if(el.files&&el.files[0]) backupIn(el.files[0]); return; }
   if(el.dataset.act==='rule'){data.rules[el.dataset.k]=el.dataset.k==='unit'?+el.value:el.value; if(await save()) setMsg('ルールを保存しました。',true); render();}
 });
