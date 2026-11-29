@@ -174,6 +174,7 @@ input[type=time]{font-size:17px;padding:7px 10px;border:1px solid var(--line);bo
 </div>
 
 <script>
+const APPVER='2026-11-29c';
 const KEY='timecard-v2', OLDKEY='timecard-v1';
 const WD=['日','月','火','水','木','金','土'];
 const DIRS={none:'そのまま',floor:'切り捨て',ceil:'切り上げ',round:'四捨五入'};
@@ -553,7 +554,7 @@ function renderAdmin(){
         <label>この端末の名前（例：受付のiPad）<input type="text" id="syDev" value="${esc(SY.device)}" maxlength="20"></label>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="pri" data-act="sySave">保存して共有する</button>${syOn()?'<button class="btn2" data-act="syNow">今すぐ共有</button><button class="btn2" data-act="syOff">共有をやめる</button>':''}</div>
       </div>
-      <p class="hint">${syncStatus()}</p></div>
+      <p class="hint">${syncStatus()}</p><p class="hint">アプリの版：${APPVER}</p></div>
     <div class="sec"><h2>バックアップ</h2>
       <p class="hint" style="margin:0 0 10px">記録はこのiPadの中にだけ保存されています。iPadの故障や、Safariのデータ消去に備えて、月に一度はバックアップを保存してください。${data.lastBackup?`前回の保存：${new Date(data.lastBackup).toLocaleDateString('ja-JP')}`:'まだ保存していません。'}</p>
       <div class="form"><button class="pri" data-act="backupOut">バックアップを保存</button>
